@@ -1,0 +1,264 @@
+---
+title: "SEM14"
+author: "Samira Pariachi Nieto"
+format: html
+editor: visual
+---
+
+---
+title: "Guía Práctica N° 14: Imputación múltiple con el paquete MICE"
+author: "Samira Pariachi Nieto"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+execute:
+  warning: false
+  message: false
+---
+
+## Paso 2: Cargar las librerías
+
+```{r}
+library(mice)
+library(dplyr)
+library(gtsummary)
+library(survival)
+
+fmt <- function(x, d = 2) formatC(x, format = "f", digits = d)
+fmt_p <- function(p) ifelse(p < 0.001, "p < 0.001", paste0("p = ", formatC(p, format = "f", digits = 3)))
+```
+
+## Paso 3: Importar y explorar la base de datos
+
+```{r}
+datos <- read.csv("C:/Users/HP/Downloads/s14_glucosa_circun.csv",
+                  na.strings = c("", "NA"))
+head(datos)
+dim(datos)
+names(datos)
+str(datos)
+summary(datos)
+```
+
+## Paso 4: Identificar los datos perdidos
+
+```{r}
+colSums(is.na(datos))
+round(colMeans(is.na(datos)) * 100, 1)
+sum(complete.cases(datos))
+md.pattern(datos, rotate.names = TRUE)
+```
+
+La base tiene `r nrow(datos)` participantes y `r sum(is.na(datos))` datos faltantes. Solo `r sum(complete.cases(datos))` participantes tienen todos los datos.
+
+## Paso 5: Imputación múltiple
+
+```{r}
+datos14 <- datos |>
+  select(-id) |>
+  mutate(sexo = factor(sexo),
+         sindrom_metabolico = factor(sindrom_metabolico, levels = c("no", "si")))
+
+metodo <- make.method(datos14)
+metodo
+
+imp14 <- mice(datos14, m = 20, maxit = 20, method = metodo,
+              seed = 3, printFlag = FALSE)
+imp14
+
+head(complete(imp14, 1))
+```
+
+## Paso 6: Diagnóstico de la imputación
+
+```{r}
+plot(imp14)
+```
+
+```{r}
+bwplot(imp14, glucosa ~ .imp)
+```
+
+```{r}
+bwplot(imp14, imc ~ .imp)
+```
+
+```{r}
+densityplot(imp14, ~ glucosa + imc)
+```
+
+```{r}
+largo <- complete(imp14, "long")
+largo$origen <- ifelse(rep(is.na(datos14$sindrom_metabolico), imp14$m),
+                       "Imputado", "Observado")
+prop.table(table(largo$sindrom_metabolico, largo$origen), margin = 2)
+```
+
+Los valores imputados deben ser plausibles y parecidos a los observados. En los gráficos, las cajas y curvas de los valores imputados (grupos 1 a 20) siguen una forma similar a las de los observados (grupo 0).
+
+## Paso 7: Estadística descriptiva con datos imputados
+
+```{r}
+numericas <- c("edad", "circun_cintura", "imc", "acido_urico",
+               "glucosa", "hdl", "trigliceridos")
+
+resumen <- lapply(numericas, function(v) {
+  por_imp <- largo |>
+    group_by(.imp) |>
+    summarise(media = mean(.data[[v]]),
+              de = sd(.data[[v]]),
+              var_media = var(.data[[v]]) / n())
+  p <- pool.scalar(Q = por_imp$media, U = por_imp$var_media, n = nrow(datos14))
+  margen <- qt(0.975, p$df) * sqrt(p$t)
+  data.frame(variable = v,
+             media = p$qbar,
+             DE = sqrt(mean(por_imp$de^2)),
+             IC95_inf = p$qbar - margen,
+             IC95_sup = p$qbar + margen)
+})
+bind_rows(resumen) |> mutate(across(where(is.numeric), \(x) round(x, 2)))
+```
+
+```{r}
+for (v in c("sexo", "sindrom_metabolico")) {
+  cat("\n", v, "\n")
+  conteo <- table(largo[[v]]) / imp14$m
+  print(round(cbind(n = conteo, porcentaje = 100 * prop.table(conteo)), 1))
+}
+```
+
+## Paso 8: Regresión lineal (desenlace: glucosa)
+
+```{r}
+mod_lineal <- with(imp14, lm(glucosa ~ edad + sexo + circun_cintura + imc))
+summary(pool(mod_lineal), conf.int = TRUE)
+pool.r.squared(mod_lineal)
+tbl_regression(mod_lineal) |> bold_p()
+```
+
+**Interpretación:**
+
+```{r}
+#| results: asis
+#| echo: false
+res <- summary(pool(mod_lineal), conf.int = TRUE)
+res <- res[res$term != "(Intercept)", ]
+sig <- res[res$p.value < 0.05, ]
+r2 <- pool.r.squared(mod_lineal)[1, 1]
+
+if (nrow(sig) == 0) {
+  cat("En el modelo de regresión lineal con datos imputados, ninguna de las variables (edad, sexo, circunferencia de cintura e IMC) se asoció significativamente con la glucosa (todos los p ≥ 0.05). ")
+} else {
+  cat("En el modelo de regresión lineal con datos imputados, se asociaron significativamente con la glucosa: ")
+  cat(paste0(sig$term, " (Beta = ", fmt(sig$estimate), " mg/dL; IC 95%: ",
+             fmt(sig$`2.5 %`), " a ", fmt(sig$`97.5 %`), "; ", fmt_p(sig$p.value), ")",
+             collapse = "; "))
+  cat(", manteniendo constantes las demás variables. ")
+}
+cat("El modelo explicó el ", fmt(100 * r2, 1), "% de la variación de la glucosa.", sep = "")
+```
+
+## Paso 9: Regresión logística binaria (desenlace: síndrome metabólico)
+
+```{r}
+mod_logit <- with(imp14,
+  glm(sindrom_metabolico ~ edad + sexo + circun_cintura + imc +
+        acido_urico + glucosa + hdl + trigliceridos,
+      family = binomial))
+summary(pool(mod_logit), conf.int = TRUE, exponentiate = TRUE)
+
+tabla_imp <- tbl_regression(mod_logit, exponentiate = TRUE) |> bold_p()
+tabla_imp
+```
+
+```{r}
+mod_cc <- glm(sindrom_metabolico ~ edad + sexo + circun_cintura + imc +
+                acido_urico + glucosa + hdl + trigliceridos,
+              family = binomial, data = datos14)
+tabla_cc <- tbl_regression(mod_cc, exponentiate = TRUE) |> bold_p()
+
+tbl_merge(list(tabla_cc, tabla_imp),
+          tab_spanner = c("**Casos completos**", "**Imputación múltiple**"))
+```
+
+**Interpretación:**
+
+```{r}
+#| results: asis
+#| echo: false
+res <- summary(pool(mod_logit), conf.int = TRUE, exponentiate = TRUE)
+res <- res[res$term != "(Intercept)", ]
+sig <- res[res$p.value < 0.05, ]
+
+if (nrow(sig) == 0) {
+  cat("En la regresión logística con datos imputados, ninguna variable se asoció significativamente con el síndrome metabólico (todos los p ≥ 0.05). ")
+} else {
+  dir <- ifelse(sig$estimate > 1, "mayores", "menores")
+  cat("En la regresión logística con datos imputados, se asociaron significativamente con el síndrome metabólico: ")
+  cat(paste0(sig$term, " (OR = ", fmt(sig$estimate), "; IC 95%: ",
+             fmt(sig$`2.5 %`), " a ", fmt(sig$`97.5 %`), "; ", fmt_p(sig$p.value),
+             "; ", dir, " odds)", collapse = "; "))
+  cat(", ajustando por las demás variables. ")
+}
+cat("Un OR mayor que 1 indica mayores odds de síndrome metabólico y uno menor que 1 indica menores odds; en el sexo, el término sexoMasculino se compara con el femenino. ")
+cat("Al comparar con el análisis de casos completos (", nobs(mod_cc), " participantes), la imputación múltiple permitió usar los ", nrow(datos14), " participantes.", sep = "")
+```
+
+## Paso 10: Regresión de Cox (supervivencia)
+
+La base de glucosa no tiene tiempo de seguimiento, por eso se usa la base de cáncer de pulmón de la semana 11.
+
+```{r}
+datos_cox <- read.csv("C:/Users/HP/Downloads/s11_cancer_pulmon.csv",
+                      na.strings = c("", "NA")) |>
+  mutate(sexo = factor(sexo))
+colSums(is.na(datos_cox))
+```
+
+```{r}
+datos_cox$riesgo_acum <- nelsonaalen(datos_cox, tiempo_d, estado)
+
+predictores <- make.predictorMatrix(datos_cox)
+predictores[, "tiempo_d"] <- 0
+
+imp_cox <- mice(datos_cox, m = 20, maxit = 20, predictorMatrix = predictores,
+                seed = 3, printFlag = FALSE)
+imp_cox$method
+```
+
+```{r}
+mod_cox <- with(imp_cox,
+  coxph(Surv(tiempo_d, estado) ~ edad_a + sexo + ecog + karno +
+          cal_alim + perd_peso))
+summary(pool(mod_cox), conf.int = TRUE, exponentiate = TRUE)
+tbl_regression(mod_cox, exponentiate = TRUE) |> bold_p()
+```
+
+**Interpretación:**
+
+```{r}
+#| results: asis
+#| echo: false
+res <- summary(pool(mod_cox), conf.int = TRUE, exponentiate = TRUE)
+sig <- res[res$p.value < 0.05, ]
+
+if (nrow(sig) == 0) {
+  cat("En el modelo de Cox con datos imputados, ninguna variable se asoció significativamente con la supervivencia (todos los p ≥ 0.05). ")
+} else {
+  dir <- ifelse(sig$estimate > 1, "mayor", "menor")
+  cat("En el modelo de Cox con datos imputados, se asociaron significativamente con la supervivencia: ")
+  cat(paste0(sig$term, " (HR = ", fmt(sig$estimate), "; IC 95%: ",
+             fmt(sig$`2.5 %`), " a ", fmt(sig$`97.5 %`), "; ", fmt_p(sig$p.value),
+             "; ", dir, " riesgo de fallecer)", collapse = "; "))
+  cat(", ajustando por las demás variables. ")
+}
+cat("Un HR mayor que 1 indica mayor riesgo de fallecer y uno menor que 1 indica menor riesgo.")
+```
+
+## Conclusiones
+
+La base de glucosa tenía `r nrow(datos)` participantes y `r sum(is.na(datos))` datos faltantes, en glucosa (`r round(mean(is.na(datos$glucosa)) * 100, 1)`%), IMC (`r round(mean(is.na(datos$imc)) * 100, 1)`%) y síndrome metabólico (`r round(mean(is.na(datos$sindrom_metabolico)) * 100, 1)`%). Solo `r sum(complete.cases(datos))` participantes tenían todos sus datos, por lo que un análisis de casos completos habría descartado a `r nrow(datos) - sum(complete.cases(datos))` personas.
+
+La imputación múltiple con el paquete mice generó 20 bases completas, cuyos valores imputados fueron plausibles y similares a los observados. Esto permitió aprovechar a toda la muestra en la estadística descriptiva y en los modelos de regresión lineal, logística y de Cox, cuyas asociaciones se detallan en las interpretaciones de cada paso. Los resultados son válidos si los datos faltantes son MAR, algo que no se puede comprobar con los datos observados, por lo que deben interpretarse con cautela.
