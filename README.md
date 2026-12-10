@@ -4,12 +4,12 @@ Repositorio de la Guía Práctica N° 14 del curso de Sistematización de Métod
 
 **Autora:** Samira Pariachi Nieto
 
-## Contenido
+## Estructura del repositorio
 
-- Bases de datos: s14_glucosa_circun.csv y s11_cancer_pulmon.csv.
-- Código en Quarto: sem 14.qmd.
-- Informe generado con tablas y gráficos: sem 14.html.
-- Redacción del análisis paso a paso: SEM 14 - sist.docx.
+- `data/`: bases de datos (s14_glucosa_circun.csv y s11_cancer_pulmon.csv).
+- `scripts/`: código en Quarto (sem_14.qmd).
+- `resultados/`: informe con tablas y gráficos (sem_14.html).
+- `redacción/`: documento con la descripción paso a paso (SEM_14_Sist.docx).
 
 ## Descripción
 
